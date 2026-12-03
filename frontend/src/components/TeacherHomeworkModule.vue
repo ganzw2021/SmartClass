@@ -392,7 +392,7 @@
               </div>
               
               <!-- 自动评分细节 -->
-              <div v-if="sub.auto_grade_details && Object.keys(sub.auto_grade_details).length > 0" class="mt-3">
+              <div v-if="sub.gradingDetailEntries.length || sub.auto_grade_message" class="mt-3">
                 <button 
                   @click="toggleSubDetails(sub.id)"
                   class="flex items-center gap-2 text-sm text-orange-600 hover:text-orange-700 font-medium"
@@ -403,26 +403,19 @@
                   评分详情
                 </button>
                 <div v-if="expandedSubDetails[sub.id]" class="mt-2 bg-slate-800 text-slate-100 rounded-xl p-4 text-xs font-mono overflow-x-auto">
-                  <div class="space-y-1.5">
-                    <div v-for="(value, key) in sub.auto_grade_details" :key="key" class="whitespace-pre-wrap break-words leading-relaxed">
-                      <span class="text-orange-400">{{ key }}：</span>
-                      <span :class="value.includes('✅') ? 'text-green-400' : value.includes('❌') ? 'text-red-400' : 'text-slate-300'">{{ value }}</span>
+                  <div v-if="sub.gradingDetailEntries.length" class="space-y-1.5">
+                    <div v-for="[key, value] in sub.gradingDetailEntries" :key="key" class="whitespace-pre-wrap break-words leading-relaxed">
+                      <span v-if="key" class="text-orange-400">{{ key }}：</span>
+                      <dl v-if="value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length" class="pl-3 text-slate-300">
+                        <div v-for="(fieldValue, fieldName) in value" :key="fieldName">
+                          <dt class="inline">{{ fieldName }}：</dt>
+                          <dd class="inline">{{ fieldValue ?? '—' }}</dd>
+                        </div>
+                      </dl>
+                      <span v-else :class="gradingDetailColor(value)">{{ value ?? '—' }}</span>
                     </div>
                   </div>
-                </div>
-              </div>
-              <div v-else-if="sub.auto_grade_message && !sub.auto_grade_details" class="mt-3">
-                <button 
-                  @click="toggleSubDetails(sub.id)"
-                  class="flex items-center gap-2 text-sm text-orange-600 hover:text-orange-700 font-medium"
-                >
-                  <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 transition-transform" :class="{'rotate-90': expandedSubDetails[sub.id]}" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
-                  </svg>
-                  评分详情
-                </button>
-                <div v-if="expandedSubDetails[sub.id]" class="mt-2 bg-slate-800 text-slate-100 rounded-xl p-4 text-sm">
-                  {{ sub.auto_grade_message }}
+                  <div v-else class="whitespace-pre-wrap break-words text-sm">{{ sub.auto_grade_message }}</div>
                 </div>
               </div>
             </div>
@@ -601,6 +594,27 @@ const expandedSubDetails = ref({})
 
 function toggleSubDetails(subId) {
   expandedSubDetails.value[subId] = !expandedSubDetails.value[subId]
+}
+
+function getGradingDetailEntries(details) {
+  if (typeof details === 'string') {
+    if (!details.trim()) return []
+    try {
+      details = JSON.parse(details)
+    } catch {
+      return [['', details]]
+    }
+  }
+  if (details == null) return []
+  return typeof details === 'object' ? Object.entries(details) : [['', details]]
+}
+
+function gradingDetailColor(value) {
+  if (typeof value === 'string') {
+    if (value.includes('✅')) return 'text-green-400'
+    if (value.includes('❌')) return 'text-red-400'
+  }
+  return 'text-slate-300'
 }
 
 // 下载作业附件
@@ -831,7 +845,10 @@ async function viewHomework(hw) {
     // 加载提交列表
     const res = await getHomeworkSubmissions(hw.id)
     if (res.success) {
-      submissions.value = res.data?.submissions || []
+      submissions.value = (res.data?.submissions || []).map(submission => ({
+        ...submission,
+        gradingDetailEntries: getGradingDetailEntries(submission.auto_grade_details)
+      }))
       totalStudents.value = res.data?.total_students || 0
       // 附加作业详情中的附件
       if (res.data && res.data.attachments) {
