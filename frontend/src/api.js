@@ -319,6 +319,16 @@ export async function getAttendanceReports(params = {}) {
   return await api.get(`/attendance/reports?${p.toString()}`)
 }
 
+export function getAttendanceReportTerms() {
+  return api.get('/attendance/reports/terms')
+}
+
+export function getSemesterAttendanceReports(terms) {
+  const params = new URLSearchParams()
+  for (const term of terms) params.append('term', term)
+  return api.get('/attendance/reports/semester', { params, timeout: 120000 })
+}
+
 /**
  * 获取考勤报表详情
  * @param {number} reportId

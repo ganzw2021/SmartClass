@@ -1194,6 +1194,72 @@ def att_reports():
             row[key]=int(row.get(key) or 0)
     return success({'reports':rows,'total':total,'page':page,'page_size':ps})
 
+@app.route('/api/attendance/reports/terms', methods=['GET'])
+@teacher_required
+def attendance_report_terms():
+    db = get_db()
+    try:
+        cur = db.cursor()
+        cur.execute("""
+            SELECT COALESCE(TRIM(c.term), '') AS term, COUNT(*) AS report_count
+            FROM attendance_reports ar
+            LEFT JOIN courses c ON c.id = ar.course_id
+            WHERE ar.teacher_id = %s
+            GROUP BY COALESCE(TRIM(c.term), '')
+            ORDER BY MAX(COALESCE(ar.started_at, ar.ended_at, ar.created_at)) DESC
+        """, (request.teacher_id,))
+        return success(cur.fetchall())
+    finally:
+        db.close()
+
+
+@app.route('/api/attendance/reports/semester', methods=['GET'])
+@teacher_required
+def semester_attendance_reports():
+    # 没有学期的历史报表单独导出，缺少参数时不默认查询全部学期。
+    if 'term' not in request.args:
+        return err('请选择学期')
+    terms = request.args.getlist('term')
+    placeholders = ','.join(['%s'] * len(terms))
+    db = get_db()
+    try:
+        cur = db.cursor()
+        # 一次查询保存的报表和明细，避免分页或逐场加载期间的数据变化。
+        cur.execute(f"""
+            SELECT ar.id, ar.course_id, ar.class_id, ar.course_name, ar.class_name,
+                   ar.started_at, ar.ended_at, ar.total_students, ar.signed_count, ar.absent_count,
+                   s.id AS record_id, s.student_id, s.student_number, s.student_name,
+                   s.status, s.sign_time, s.note
+            FROM attendance_reports ar
+            LEFT JOIN courses c ON c.id = ar.course_id
+            LEFT JOIN attendance_student_records s ON s.report_id = ar.id
+            WHERE ar.teacher_id = %s AND COALESCE(TRIM(c.term), '') IN ({placeholders})
+            ORDER BY ar.course_id, ar.class_id, ar.started_at, ar.id, s.student_number, s.id
+        """, [request.teacher_id, *terms])
+        reports = []
+        for row in cur:
+            if not reports or reports[-1]['id'] != row['id']:
+                report = {key: row[key] for key in (
+                    'id', 'course_id', 'class_id', 'course_name', 'class_name',
+                    'total_students', 'signed_count', 'absent_count'
+                )}
+                report['started_at'] = _ser(row['started_at'])
+                report['ended_at'] = _ser(row['ended_at'])
+                report['students'] = []
+                reports.append(report)
+            if row['record_id'] is not None:
+                report['students'].append({
+                    'student_id': row['student_id'], 'student_number': row['student_number'],
+                    'student_name': row['student_name'], 'status': row['status'],
+                    'sign_time': _ser(row['sign_time']), 'note': row['note']
+                })
+    finally:
+        db.close()
+    response = success(reports)
+    response.headers['Cache-Control'] = 'private, no-store'
+    return response
+
+
 @app.route('/api/attendance/report/<int:rid>', methods=['GET'])
 @teacher_required
 def att_report_detail(rid):

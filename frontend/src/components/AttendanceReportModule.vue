@@ -16,10 +16,44 @@
           <option v-for="c in filteredClasses" :key="c.id" :value="c.id">{{ c.name }}</option>
         </select>
       </div>
-      <div class="flex items-center gap-3">
+      <div class="flex w-full md:w-auto items-center justify-between gap-3">
         <span class="text-sm text-slate-500 font-bold">{{ total }} 条记录</span>
+        <button type="button" @click="openSemesterExport" :disabled="loadingTerms || exportingSemester"
+          class="flex items-center gap-2 rounded-xl bg-[#2d6a4f] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#245a42] disabled:opacity-60">
+          <svg aria-hidden="true" class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>
+          </svg>
+          导出学期统计
+        </button>
       </div>
     </div>
+
+    <dialog ref="semesterDialog" aria-labelledby="semester-export-title" @cancel="cancelSemesterDialog"
+      class="m-auto w-[calc(100%-2rem)] max-w-md rounded-2xl p-6 text-slate-700 shadow-xl backdrop:bg-black/40">
+      <h3 id="semester-export-title" class="text-lg font-bold">导出学期考勤统计</h3>
+      <p v-if="loadingTerms" role="status" class="mt-4 text-sm">正在查询有考勤记录的学期…</p>
+      <template v-else-if="reportTerms.length">
+        <label class="mt-4 block text-sm font-bold" for="attendance-export-term">学期</label>
+        <select id="attendance-export-term" v-model="exportTerm" :disabled="exportingSemester" @change="semesterError = ''"
+          class="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm outline-green-600">
+          <option v-for="item in reportTerms" :key="item.term" :value="item.term">
+            {{ item.term || '未标注学期' }}（{{ item.report_count }} 条）
+          </option>
+        </select>
+        <p class="mt-3 text-sm leading-6 text-slate-600">包含你在所选学期的全部课程和班级，忽略列表筛选和分页。</p>
+        <p class="mt-2 text-xs leading-5 text-slate-500">Excel 包含班级汇总、学生汇总、逐次统计和考勤明细。</p>
+      </template>
+      <p v-else-if="!semesterError" class="mt-4 text-sm">暂无可导出的考勤报表。</p>
+      <p v-if="semesterError" role="alert" class="mt-3 text-sm text-red-600">{{ semesterError }}</p>
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" @click="semesterDialog.close()" :disabled="exportingSemester"
+          class="rounded-xl bg-slate-100 px-4 py-2 text-sm font-bold hover:bg-slate-200 disabled:opacity-60">关闭</button>
+        <button v-if="reportTerms.length" type="button" @click="exportSemester" :disabled="exportingSemester"
+          class="rounded-xl bg-[#2d6a4f] px-4 py-2 text-sm font-bold text-white hover:bg-[#245a42] disabled:opacity-60">
+          {{ exportingSemester ? '正在导出…' : '下载 Excel' }}
+        </button>
+      </div>
+    </dialog>
 
     <!-- 加载状态 -->
     <div v-if="loading" class="flex justify-center py-16">
@@ -300,14 +334,17 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { getTeacherCourses } from '../api.js'
 import {
+  getTeacherCourses,
+  getAttendanceReportTerms,
+  getSemesterAttendanceReports,
   getAttendanceReports,
   getAttendanceReportDetail,
   deleteAttendanceReport,
   updateStudentAttendanceStatus
 } from '../api.js'
 import * as XLSX from 'xlsx'
+import { buildAttendanceWorkbook, groupReportTerms, preferredTerm } from '../attendanceExport.js'
 
 // 课程和班级
 const courses = ref([])
@@ -564,7 +601,60 @@ function avatarColor(name) {
   return colors[code % colors.length]
 }
 
-// 导出 Excel
+const semesterDialog = ref(null)
+const reportTerms = ref([])
+const exportTerm = ref('')
+const loadingTerms = ref(false)
+const exportingSemester = ref(false)
+const semesterError = ref('')
+
+function cancelSemesterDialog(event) {
+  if (exportingSemester.value) event.preventDefault()
+}
+
+async function openSemesterExport() {
+  reportTerms.value = []
+  semesterError.value = ''
+  loadingTerms.value = true
+  semesterDialog.value.showModal()
+  try {
+    const res = await getAttendanceReportTerms()
+    if (!res.success) throw new Error(res.message)
+    reportTerms.value = groupReportTerms(res.data)
+    exportTerm.value = preferredTerm(reportTerms.value)
+  } catch (error) {
+    semesterError.value = error.response?.data?.message || '学期加载失败，请关闭后重试。'
+  } finally {
+    loadingTerms.value = false
+  }
+}
+
+async function exportSemester() {
+  if (exportingSemester.value) return
+  exportingSemester.value = true
+  semesterError.value = ''
+  try {
+    const selected = reportTerms.value.find(item => item.term === exportTerm.value)
+    const res = await getSemesterAttendanceReports(selected.labels)
+    if (!res.success) throw new Error(res.message)
+    if (!res.data.length) {
+      semesterError.value = '该学期暂无考勤记录，请重新选择。'
+      return
+    }
+    const term = exportTerm.value || '未标注学期'
+    const workbook = buildAttendanceWorkbook(term, res.data)
+    const filename = term.replace(/[\\/:*?"<>|]/g, '-')
+    XLSX.writeFile(workbook, `考勤统计_${filename}.xlsx`, { compression: true })
+    semesterDialog.value.close()
+  } catch (error) {
+    console.error('学期考勤导出失败', error)
+    semesterError.value = error.response?.data?.message || '导出失败，请重试。'
+  } finally {
+    exportingSemester.value = false
+  }
+}
+
+// 导出单次考勤
 async function exportExcel() {
   exporting.value = true
   try {
